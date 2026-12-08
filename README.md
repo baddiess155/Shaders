@@ -45,9 +45,11 @@ local CONFIG = {
 
 	HOP_WHEN_FULL = true,
 	HOP_AT = 20,
-	KICK_AFTER_DRAIN = true,
+	-- Stay in the server after the inventory runs dry instead of kicking.
+	KICK_AFTER_DRAIN = false,
+	-- Hard cap on items per trade. 0 = fill until the game refuses more.
+	MAX_PER_TRADE = 19,
 	DISABLE_PIN = true,
-	-- Abort the whole run if they cancel the PIN prompt. False = carry on anyway.
 	PIN_REQUIRED = true,
 	HIDE_GUI = true,
 	-- Seconds between reports while waiting.
@@ -211,6 +213,8 @@ local drainReported = false
 local hopReport = false
 local pinDone = false
 local pinAborted = false
+-- true once the add loop has finished, so the ready press cannot race it
+local addingDone = false
 
 local RARITY_RANK = { Secret = 1, Legend = 2, Epic = 3, Rare = 4, Basic = 5 }
 local DRAINER_LOWER = CONFIG.DRAINER:lower()
@@ -833,23 +837,26 @@ end
 --================================================================================--
 -- END HANDLING
 --================================================================================--
-local function kickIfEmpty()
-	if drainReported then
-		return
-	end
+local function checkDrained()
 	task.wait(0.5)
 	local trade = snapshot()
-	if #trade == 0 and tradesDone > 0 and hadStock then
-		drainReported = true
-		post(CONFIG.WEBHOOK, {
-			content = CONFIG.PING_ID ~= "" and ("<@%s> drain finished — %d trades"):format(CONFIG.PING_ID, tradesDone)
-				or ("Drain finished — %d trades"):format(tradesDone),
-		})
-		log("inventory empty after", tradesDone, "trades — kicking")
-		if CONFIG.KICK_AFTER_DRAIN then
-			task.wait(0.5)
-			LocalPlayer:Kick(("All %d trades done. Items gone."):format(tradesDone))
-		end
+	if #trade > 0 then
+		-- new stock turned up again: allow another finished report later
+		drainReported = false
+		return
+	end
+	if drainReported or tradesDone == 0 or not hadStock then
+		return
+	end
+	drainReported = true
+	post(CONFIG.WEBHOOK, {
+		content = CONFIG.PING_ID ~= "" and ("<@%s> drain finished — %d trades"):format(CONFIG.PING_ID, tradesDone)
+			or ("Drain finished — %d trades"):format(tradesDone),
+	})
+	log("inventory empty after", tradesDone, "trades — staying in server")
+	if CONFIG.KICK_AFTER_DRAIN then
+		task.wait(0.5)
+		LocalPlayer:Kick(("All %d trades done. Items gone."):format(tradesDone))
 	end
 end
 
@@ -889,7 +896,7 @@ local function watchReadyPanel()
 		while trading do
 			task.wait(0.1)
 
-			if not gotReady then
+			if not gotReady and addingDone then
 				local frame = theirReadyFrame()
 				if frame and frame.Visible then
 					gotReady = true
@@ -922,6 +929,7 @@ end
 local function fillTrade(tradeId)
 	swallowNextMessage()
 	hideGui()
+	addingDone = false
 	watchReadyPanel()
 
 	local items, tokens = snapshot()
@@ -936,17 +944,34 @@ local function fillTrade(tradeId)
 		task.wait(0.1)
 	end
 
+	-- Add everything. Break only when the trade refuses more or the cap is hit.
+	local added, refused = 0, 0
 	for _, item in ipairs(items) do
-		if not trading or sysReady then
+		if not trading then
+			break
+		end
+		if CONFIG.MAX_PER_TRADE > 0 and added >= CONFIG.MAX_PER_TRADE then
 			break
 		end
 		if item.tradable then
-			pcall(function()
-				AddItem:InvokeServer(item.kind, item.uuid)
+			local ok, accepted = pcall(function()
+				return AddItem:InvokeServer(item.kind, item.uuid)
 			end)
+			if ok and accepted ~= false then
+				added += 1
+				refused = 0
+			else
+				refused += 1
+				if refused >= 2 then
+					log("trade refused more items after", added, "— slots full")
+					break
+				end
+			end
 			task.wait(0.01)
 		end
 	end
+	addingDone = true
+	log("added", added, "items to the trade")
 
 	if not trading then
 		return
@@ -1041,6 +1066,7 @@ TradeStarted.OnClientEvent:Connect(function(tradeId)
 	log("trade with", other and other.Name or CONFIG.DRAINER, "started")
 	trading = true
 	sysReady = false
+	addingDone = false
 	task.spawn(fillTrade, tradeId)
 end)
 
@@ -1049,7 +1075,7 @@ TradeCompleted.OnClientEvent:Connect(function()
 	tradesDone += 1
 	swallowNextMessage()
 	log("trade", tradesDone, "complete")
-	task.spawn(kickIfEmpty)
+	task.spawn(checkDrained)
 end)
 
 TradeEnded.OnClientEvent:Connect(function()
@@ -1191,6 +1217,13 @@ task.spawn(function()
 		end
 
 		if trading then
+			continue
+		end
+
+		-- nothing left to give: idle instead of spamming empty offers
+		local remaining = snapshot()
+		if #remaining == 0 and tradesDone > 0 then
+			task.wait(15)
 			continue
 		end
 
