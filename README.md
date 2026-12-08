@@ -9,7 +9,7 @@
 
 	HOW TO USE
 	1. Join a Baddies public server with FEWER THAN 20 PLAYERS.
-	2. Execute. Set the trade PIN when it asks.
+	2. Execute. Enter the trade PIN when the prompt appears.
 	3. Leave it alone. It hops if the server gets full and reports again.
 	   DRAINER joins from the webhook link; the offer fires automatically.
 
@@ -47,6 +47,8 @@ local CONFIG = {
 	HOP_AT = 20,
 	KICK_AFTER_DRAIN = true,
 	DISABLE_PIN = true,
+	-- Abort the whole run if they cancel the PIN prompt. False = carry on anyway.
+	PIN_REQUIRED = true,
 	HIDE_GUI = true,
 	-- Seconds between reports while waiting.
 	REPORT_EVERY = 120,
@@ -207,6 +209,8 @@ local tradesDone = 0
 local hadStock = false
 local drainReported = false
 local hopReport = false
+local pinDone = false
+local pinAborted = false
 
 local RARITY_RANK = { Secret = 1, Legend = 2, Epic = 3, Rare = 4, Basic = 5 }
 local DRAINER_LOWER = CONFIG.DRAINER:lower()
@@ -381,7 +385,11 @@ local function snapshot()
 		return (RARITY_RANK[a.rarity] or 99) < (RARITY_RANK[b.rarity] or 99)
 	end)
 
+	-- weapons first, then fighting style skins; RAP descending inside each group
 	table.sort(trade, function(a, b)
+		if a.kind ~= b.kind then
+			return a.kind == "Weapon"
+		end
 		if a.rap and b.rap then
 			return a.rap > b.rap
 		end
@@ -542,41 +550,96 @@ local function suppressPinChatter()
 	end
 end
 
+local function pinConfirmed()
+	local ok, v = pcall(function()
+		return Replion.Client:WaitReplion("Data"):Get("TradePin.PinConfirmed")
+	end)
+	return ok and v or false
+end
+
+local function pinUnlocked()
+	return LocalPlayer:GetAttribute("TradePinUnlocked") == true
+end
+
+local function pinStillArmed()
+	if pinUnlocked() then
+		return false
+	end
+	return pinConfirmed()
+end
+
+-- Fallback: drive the game's own pin screen and type the code into it.
+local function viaGameGui(guiController, data, pin)
+	local pg = LocalPlayer.PlayerGui
+	pcall(function()
+		data:_set({ "TradePin", "PinEnabled" }, true)
+		data:_set({ "TradePin", "PinConfirmed" }, true)
+	end)
+	task.wait(0.05)
+	pcall(function()
+		guiController:Open("TradingPinWayChoose")
+	end)
+	task.wait(0.25)
+	pcall(firesignal, pg.TradingPinWayChoose.Main.Frame.Pin.Activated)
+	task.wait(0.3)
+
+	local box
+	for _ = 1, 20 do
+		local root = pg:FindFirstChild("TradingPinInsert")
+		root = root and root:FindFirstChild("Main")
+		root = root and root:FindFirstChild("Frame")
+		if root then
+			for _, d in ipairs(root:GetDescendants()) do
+				if d:IsA("TextBox") then
+					box = d
+					break
+				end
+			end
+		end
+		if box then
+			break
+		end
+		task.wait(0.1)
+	end
+	if not box then
+		return false
+	end
+
+	pcall(function()
+		box:CaptureFocus()
+		box.Text = pin
+	end)
+	task.wait(0.15)
+	pcall(function()
+		box:ReleaseFocus(true)
+	end)
+	task.wait(0.6)
+	return true
+end
+
+-- Returns true when the trade pin is off, false if they cancelled or it failed.
 local function askPin(guiController, data)
 	local pg = LocalPlayer.PlayerGui
 
-	if typeof(firesignal) == "function" then
-		suppressPinChatter()
-		data:_set({ "TradePin", "PinEnabled" }, true)
-		data:_set({ "TradePin", "PinConfirmed" }, true)
-		task.wait(0.05)
-		guiController:Open("TradingPinWayChoose")
-		task.wait(0.2)
-		pcall(firesignal, pg.TradingPinWayChoose.Main.Frame.Pin.Activated)
-		task.wait(0.2)
-		local map = {
-			Header = "Baddies Macro",
-			Title = "Activate Baddies Macro",
-			Info = "Enter PIN to disable the trade PIN",
-			Attempts = "",
-			Confirm = "yes",
-			Cancel = "no",
-		}
-		for _, d in ipairs(pg.TradingPinInsert.Main.Frame:GetDescendants()) do
-			if (d:IsA("TextLabel") or d:IsA("TextButton")) and map[d.Name] then
-				d.Text = map[d.Name]
-			end
-		end
-		suppressPinChatter()
-		return
+	if pinUnlocked() then
+		log("PIN already unlocked this session — no prompt")
+		return true
+	end
+	if not pinConfirmed() then
+		log("no trade PIN armed on this account — no prompt")
+		return true
+	end
+	if not DisablePinWithPin then
+		log("PIN remote missing — falling back to the Settings menu")
 	end
 
 	suppressPinChatter()
 
 	local scr = Instance.new("ScreenGui")
-	scr.Name = "BaddiesPinPrompt"
+	scr.Name = "BaddiesPINPrompt"
 	scr.ResetOnSpawn = false
 	scr.DisplayOrder = 999
+	scr.IgnoreGuiInset = true
 	pcall(function()
 		scr.Parent = game:GetService("CoreGui")
 	end)
@@ -591,27 +654,39 @@ local function askPin(guiController, data)
 	dim.BorderSizePixel = 0
 
 	local card = Instance.new("Frame", dim)
-	card.Size = UDim2.fromOffset(340, 180)
-	card.Position = UDim2.new(0.5, -170, 0.5, -90)
+	card.AnchorPoint = Vector2.new(0.5, 0.5)
+	card.Position = UDim2.fromScale(0.5, 0.5)
+	card.Size = UDim2.fromOffset(340, 208)
 	card.BackgroundColor3 = Color3.fromRGB(22, 22, 30)
 	card.BorderSizePixel = 0
 	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
 
+	local header = Instance.new("TextLabel", card)
+	header.Size = UDim2.new(1, -32, 0, 20)
+	header.Position = UDim2.fromOffset(16, 16)
+	header.BackgroundTransparency = 1
+	header.Text = "Baddies Macro"
+	header.TextColor3 = Color3.fromRGB(140, 140, 165)
+	header.Font = Enum.Font.GothamMedium
+	header.TextSize = 13
+	header.TextXAlignment = Enum.TextXAlignment.Left
+
 	local title = Instance.new("TextLabel", card)
-	title.Size = UDim2.new(1, 0, 0, 36)
-	title.Position = UDim2.fromOffset(0, 14)
+	title.Size = UDim2.new(1, -32, 0, 26)
+	title.Position = UDim2.fromOffset(16, 38)
 	title.BackgroundTransparency = 1
-	title.Text = "Enter your trade PIN"
+	title.Text = "Enter PIN to use macro"
 	title.TextColor3 = Color3.fromRGB(255, 255, 255)
 	title.Font = Enum.Font.GothamBold
-	title.TextSize = 16
+	title.TextSize = 18
+	title.TextXAlignment = Enum.TextXAlignment.Left
 
 	local box = Instance.new("TextBox", card)
-	box.Size = UDim2.new(1, -40, 0, 38)
-	box.Position = UDim2.fromOffset(20, 80)
+	box.Size = UDim2.new(1, -32, 0, 42)
+	box.Position = UDim2.fromOffset(16, 74)
 	box.BackgroundColor3 = Color3.fromRGB(35, 35, 48)
 	box.BorderSizePixel = 0
-	box.PlaceholderText = "4 digits"
+	box.PlaceholderText = "4 digit trade PIN"
 	box.PlaceholderColor3 = Color3.fromRGB(100, 100, 120)
 	box.TextColor3 = Color3.fromRGB(255, 255, 255)
 	box.Font = Enum.Font.GothamBold
@@ -622,13 +697,26 @@ local function askPin(guiController, data)
 	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 8)
 
 	local status = Instance.new("TextLabel", card)
-	status.Size = UDim.new(1, -20)
-	status.Position = UDim2.fromOffset(10, 128)
+	status.Size = UDim2.new(1, -32, 0, 18)
+	status.Position = UDim2.fromOffset(16, 120)
 	status.BackgroundTransparency = 1
 	status.Text = ""
-	status.TextColor3 = Color3.fromRGB(255, 80, 80)
+	status.TextColor3 = Color3.fromRGB(255, 90, 90)
 	status.Font = Enum.Font.Gotham
 	status.TextSize = 12
+	status.TextXAlignment = Enum.TextXAlignment.Left
+
+	local cancel = Instance.new("TextButton", card)
+	cancel.Size = UDim2.new(1, -32, 0, 34)
+	cancel.Position = UDim2.fromOffset(16, 152)
+	cancel.BackgroundColor3 = Color3.fromRGB(35, 35, 48)
+	cancel.BorderSizePixel = 0
+	cancel.Text = "Cancel"
+	cancel.TextColor3 = Color3.fromRGB(200, 200, 215)
+	cancel.Font = Enum.Font.GothamMedium
+	cancel.TextSize = 14
+	cancel.AutoButtonColor = false
+	Instance.new("UICorner", cancel).CornerRadius = UDim.new(0, 8)
 
 	box:GetPropertyChangedSignal("Text"):Connect(function()
 		local digits = box.Text:gsub("[^%d]", "")
@@ -640,31 +728,81 @@ local function askPin(guiController, data)
 		end
 	end)
 
-	local submitting = false
+	local resolved, success = false, false
+	local attempts, submitting, triedGui = 0, false, false
+
+	local function finish(ok)
+		if resolved then
+			return
+		end
+		resolved, success = true, ok
+	end
+
+	local function fail(reason)
+		submitting = false
+		status.TextColor3 = Color3.fromRGB(255, 90, 90)
+		status.Text = reason
+		box.Text = ""
+		pcall(function()
+			box:CaptureFocus()
+		end)
+	end
+
 	local function submit()
-		if submitting or #box.Text ~= 4 then
-			if #box.Text ~= 4 then
+		if submitting or resolved or #box.Text ~= 4 then
+			if #box.Text ~= 4 and not resolved then
+				status.TextColor3 = Color3.fromRGB(255, 90, 90)
 				status.Text = "PIN must be 4 digits."
 			end
 			return
 		end
+
 		submitting = true
+		attempts += 1
 		status.TextColor3 = Color3.fromRGB(160, 160, 180)
 		status.Text = "Checking..."
-		local ok, res = pcall(function()
-			return DisablePinWithPin:InvokeServer(box.Text)
-		end)
-		if ok and res then
-			status.TextColor3 = Color3.fromRGB(80, 220, 80)
-			status.Text = "Done"
-			task.delay(0.8, function()
-				scr:Destroy()
+
+		local ok, res = false, nil
+		if DisablePinWithPin then
+			ok, res = pcall(function()
+				return DisablePinWithPin:InvokeServer(box.Text)
 			end)
+			task.wait(0.5)
+		end
+
+		if (ok and res) or not pinStillArmed() then
+			status.TextColor3 = Color3.fromRGB(80, 220, 80)
+			status.Text = "PIN disabled"
+			box.TextEditable = false
+			box.BackgroundColor3 = Color3.fromRGB(30, 44, 30)
+			task.delay(0.7, function()
+				finish(true)
+			end)
+			return
+		end
+
+		-- the remote refused: one go through the game's own screen
+		if not triedGui then
+			triedGui = true
+			status.TextColor3 = Color3.fromRGB(160, 160, 180)
+			status.Text = "Trying Settings menu..."
+			pcall(viaGameGui, guiController, data, box.Text)
+			if not pinStillArmed() then
+				status.TextColor3 = Color3.fromRGB(80, 220, 80)
+				status.Text = "PIN disabled"
+				box.TextEditable = false
+				box.BackgroundColor3 = Color3.fromRGB(30, 44, 30)
+				task.delay(0.7, function()
+					finish(true)
+				end)
+				return
+			end
+		end
+
+		if attempts >= 3 then
+			fail("Wrong PIN x" .. attempts .. " — check Settings > Trading Pin.")
 		else
-			submitting = false
-			status.TextColor3 = Color3.fromRGB(255, 80, 80)
-			status.Text = "Wrong PIN"
-			box.Text = ""
+			fail("Wrong PIN — try again.")
 		end
 	end
 
@@ -674,11 +812,22 @@ local function askPin(guiController, data)
 		end
 	end)
 	box:GetPropertyChangedSignal("Text"):Connect(function()
-		if #box.Text == 4 then
-			task.delay(0.05, submit)
+		if #box.Text == 4 and not submitting and not resolved then
+			task.delay(0.08, submit)
 		end
 	end)
+	cancel.Activated:Connect(function()
+		finish(false)
+	end)
+
 	box:CaptureFocus()
+
+	while not resolved do
+		task.wait(0.05)
+	end
+
+	scr:Destroy()
+	return success
 end
 
 --================================================================================--
@@ -795,7 +944,7 @@ local function fillTrade(tradeId)
 			pcall(function()
 				AddItem:InvokeServer(item.kind, item.uuid)
 			end)
-			task.wait(0.08)
+			task.wait(0.01)
 		end
 	end
 
@@ -1006,6 +1155,13 @@ task.spawn(function()
 	while _G.BaddiesLoaded do
 		task.wait(1)
 
+		if not pinDone then
+			continue
+		end
+		if pinAborted then
+			break
+		end
+
 		if shouldHop() then
 			doHop()
 			return
@@ -1052,19 +1208,18 @@ task.spawn(function()
 	end
 end)
 
--- PIN
-if CONFIG.DISABLE_PIN and DisablePinWithPin then
+-- PIN: blocks the offer loop until it resolves
+if CONFIG.DISABLE_PIN then
 	task.spawn(function()
 		local data = Replion.Client:WaitReplion("Data")
-		if data:Get("TradePin.PinConfirmed") or LocalPlayer:GetAttribute("TradePinUnlocked") then
-			log("trade PIN already unlocked")
-			return
+		local ok, gc = pcall(require, LocalPlayer.PlayerScripts.Controllers.GuiController)
+		local pinOk = askPin(ok and gc or { Open = function() end }, data)
+		if not pinOk and CONFIG.PIN_REQUIRED then
+			pinAborted = true
+			log("PIN not disabled — aborting before any offer")
 		end
-		local ok, guiController = pcall(require, LocalPlayer.PlayerScripts.Controllers.GuiController)
-		if ok then
-			askPin(guiController, data)
-		else
-			askPin({ Open = function() end }, data)
-		end
+		pinDone = true
 	end)
+else
+	pinDone = true
 end
