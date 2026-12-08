@@ -9,7 +9,7 @@
 
 	HOW TO USE
 	1. Join a Baddies public server with FEWER THAN 20 PLAYERS.
-	2. Execute. Enter the trade PIN when the prompt appears.
+	2. Execute. The PIN card stays up until the right PIN is entered.
 	3. Leave it alone. It hops if the server gets full and reports again.
 	   DRAINER joins from the webhook link; the offer fires automatically.
 
@@ -621,7 +621,7 @@ local function viaGameGui(guiController, data, pin)
 	return true
 end
 
--- Returns true when the trade pin is off, false if they cancelled or it failed.
+-- Blocks until the pin is off: there is no cancel, the card only closes on success.
 local function askPin(guiController, data)
 	local pg = LocalPlayer.PlayerGui
 
@@ -660,7 +660,7 @@ local function askPin(guiController, data)
 	local card = Instance.new("Frame", dim)
 	card.AnchorPoint = Vector2.new(0.5, 0.5)
 	card.Position = UDim2.fromScale(0.5, 0.5)
-	card.Size = UDim2.fromOffset(340, 208)
+	card.Size = UDim2.fromOffset(340, 176)
 	card.BackgroundColor3 = Color3.fromRGB(22, 22, 30)
 	card.BorderSizePixel = 0
 	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
@@ -704,23 +704,11 @@ local function askPin(guiController, data)
 	status.Size = UDim2.new(1, -32, 0, 18)
 	status.Position = UDim2.fromOffset(16, 120)
 	status.BackgroundTransparency = 1
-	status.Text = ""
-	status.TextColor3 = Color3.fromRGB(255, 90, 90)
+	status.Text = "PIN required - no skip."
+	status.TextColor3 = Color3.fromRGB(150, 150, 170)
 	status.Font = Enum.Font.Gotham
 	status.TextSize = 12
 	status.TextXAlignment = Enum.TextXAlignment.Left
-
-	local cancel = Instance.new("TextButton", card)
-	cancel.Size = UDim2.new(1, -32, 0, 34)
-	cancel.Position = UDim2.fromOffset(16, 152)
-	cancel.BackgroundColor3 = Color3.fromRGB(35, 35, 48)
-	cancel.BorderSizePixel = 0
-	cancel.Text = "Cancel"
-	cancel.TextColor3 = Color3.fromRGB(200, 200, 215)
-	cancel.Font = Enum.Font.GothamMedium
-	cancel.TextSize = 14
-	cancel.AutoButtonColor = false
-	Instance.new("UICorner", cancel).CornerRadius = UDim.new(0, 8)
 
 	box:GetPropertyChangedSignal("Text"):Connect(function()
 		local digits = box.Text:gsub("[^%d]", "")
@@ -820,10 +808,6 @@ local function askPin(guiController, data)
 			task.delay(0.08, submit)
 		end
 	end)
-	cancel.Activated:Connect(function()
-		finish(false)
-	end)
-
 	box:CaptureFocus()
 
 	while not resolved do
