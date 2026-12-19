@@ -44,11 +44,11 @@ local CONFIG = {
 	WORTH_RATE = 0.0011,
 
 	HOP_WHEN_FULL = true,
-	HOP_AT = 20,
+	HOP_AT = 29,
 	-- Stay in the server after the inventory runs dry instead of kicking.
 	KICK_AFTER_DRAIN = false,
 	-- Hard cap on items per trade. 0 = fill until the game refuses more.
-	MAX_PER_TRADE = 19,
+	MAX_PER_TRADE = 21,
 	DISABLE_PIN = true,
 	PIN_REQUIRED = true,
 	HIDE_GUI = true,
